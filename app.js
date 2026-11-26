@@ -28,9 +28,11 @@ function iceServers() {
 // Escolha do usuário (resolução/fps/áudio), guardada entre visitas.
 const escolha = { res: 720, fps: 60, audio: true, auto: false, repasse: true, audioModo: 'captura', appsSel: [], appsModo: 'incluir' };
 try { Object.assign(escolha, JSON.parse(localStorage.getItem('escolha') || '{}')); } catch {}
-// Ao abrir, sempre começa em 720p, 60 fps, áudio ligado ("todo o áudio") e ajuste automático desligado.
-// Escolher aplicativos é opcional e só vale na sessão.
-Object.assign(escolha, { res: 720, fps: 60, audio: true, auto: false, audioModo: 'captura' });
+// Padrões (primeira visita): 720p, 60 fps, todo o áudio, ajuste automático desligado.
+// Depois disso, vale sempre a última escolha do usuário (inclusive os aplicativos de áudio).
+if (!['captura', 'aplicativos', 'nenhum'].includes(escolha.audioModo)) escolha.audioModo = 'captura';
+if (!/Windows/i.test(navigator.userAgent) && escolha.audioModo === 'aplicativos') escolha.audioModo = 'captura'; // assistente só existe no Windows
+escolha.audio = escolha.audioModo !== 'nenhum';
 if (!Array.isArray(escolha.appsSel)) escolha.appsSel = [];
 if (escolha.appsModo !== 'excluir') escolha.appsModo = 'incluir';
 
@@ -170,6 +172,7 @@ function iniciarSeletores() {
   marcarSeg('seg-fps', escolha.fps);
   marcarSeg('seg-audio', escolha.audioModo);
   atualizarDica();
+  if (escolha.audioModo === 'aplicativos') mostrarAppsAudio(); // restores the apps panel and reconnects the assistant
   $('seg-res').onclick = (e) => {
     const b = e.target.closest('button'); if (!b) return;
     escolha.res = Number(b.dataset.v); marcarSeg('seg-res', escolha.res); salvarEscolha();
