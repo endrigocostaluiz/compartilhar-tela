@@ -52,14 +52,16 @@ const NIVEIS = [
 ];
 
 // Reduz conforme o nº de espectadores (o upload de quem compartilha é o gargalo)
-// e conforme o nível de degradação causado pela rede.
+// e conforme o nível de degradação causado pela rede. Só com o ajuste automático ligado:
+// desligado, vale exatamente a resolução e o fps escolhidos.
 function perfil(n) {
-  const nivel = host ? (escolha.auto !== false ? host.nivel : host.nivelCpu) || 0 : 0; // automático desligado: só o alívio de CPU
+  const auto = escolha.auto !== false;
+  const nivel = host && auto ? host.nivel || 0 : 0;
   const N = NIVEIS[nivel];
   const base = kbpsBase(escolha.res, escolha.fps);
   let fator = 1, escala = 1;
-  if (n >= 7) { fator = 0.5; escala = escolha.res >= 720 ? 1.5 : 1; }
-  else if (n >= 4) fator = 0.7;
+  if (auto && n >= 7) { fator = 0.5; escala = escolha.res >= 720 ? 1.5 : 1; }
+  else if (auto && n >= 4) fator = 0.7;
   const kbps = Math.max(150, Math.round(base * fator * N.f));
   const fps = Math.min(escolha.fps, N.fpsMax);
   escala *= N.esc;
@@ -447,7 +449,7 @@ async function iniciarHost() {
 
   // O stream enviado aos espectadores é estável: só as faixas dentro dele são trocadas.
   const stream = new MediaStream([vt]);
-  host = { stream, viewers: new Map(), peer: null, codigo: '', contador: 0, timer: null, ctx: null, audioReal: false, audioLigado: true, nivel: 0, ruim: 0, bom: 0, nivelCpu: 0, cpuRuim: 0, cpuBom: 0, monitor: null, sinal: null, repasse: escolha.repasse !== false, capChave: '', coPermitido: false, cos: new Map(), coOrdem: 0 };
+  host = { stream, viewers: new Map(), peer: null, codigo: '', contador: 0, timer: null, ctx: null, audioReal: false, audioLigado: true, nivel: 0, ruim: 0, bom: 0, monitor: null, sinal: null, repasse: escolha.repasse !== false, capChave: '', coPermitido: false, cos: new Map(), coOrdem: 0 };
   host.monitor = setInterval(monitorarRede, 2000);
   host.batida = setInterval(() => { if (host && host.codigo) guardarSala(host.codigo); }, 60000);
   host.audioReal = !!faixaA;
@@ -824,7 +826,7 @@ function aplicarEmSender(call) {
   const altura = (host.stream.getVideoTracks()[0].getSettings().height) || RESOLUCOES[escolha.res][1];
   const escalaBase = Math.max(1, altura / alvoCaptura().altura); // normalmente 1: a captura já está no tamanho alvo
   // só reaplica quando algo mudou (esta função roda a cada atualização de qualidade)
-  const chave = `${p.kbps}|${p.fps}|${escalaBase.toFixed(3)}|${conteudo}`;
+  const chave = `${p.kbps}|${p.fps}|${escalaBase.toFixed(3)}|${conteudo}|${escolha.auto === false}`;
   if (call._envio === chave) return;
   call._envio = chave;
   pc.getSenders().forEach((s) => {
@@ -834,8 +836,14 @@ function aplicarEmSender(call) {
     params.encodings[0].maxBitrate = p.kbps * 1000;
     params.encodings[0].maxFramerate = p.fps;
     params.encodings[0].scaleResolutionDownBy = escalaBase;
-    params.degradationPreference = conteudo === 'detail' ? 'maintain-resolution' : 'maintain-framerate';
-    s.setParameters(params).catch(() => { call._envio = ''; });
+    // Auto adjust off: ask the browser not to trade resolution/fps by itself; if 'disabled' is unsupported, keep the resolution.
+    const manual = escolha.auto === false;
+    params.degradationPreference = manual ? 'disabled' : conteudo === 'detail' ? 'maintain-resolution' : 'maintain-framerate';
+    s.setParameters(params).catch(() => {
+      if (!manual) { call._envio = ''; return; }
+      params.degradationPreference = 'maintain-resolution';
+      s.setParameters(params).catch(() => { call._envio = ''; });
+    });
   });
 }
 
@@ -868,33 +876,14 @@ function mostrarRede(estado) {
     : n === 0 ? 'Rede estável' : `Rede instável · qualidade reduzida (${n}/${NIVEIS.length - 1})`;
 }
 
-// Alívio de CPU em segundo plano, só com o ajuste automático desligado (ligado, ele já cobre a CPU).
-// Ignora rede por completo: só reduz um pouco (até NIVEL_CPU_MAX) se o codificador reportar limitação por CPU
-// e volta devagar quando isso passa. O resto da qualidade continua como o usuário escolheu.
-const NIVEL_CPU_MAX = 2;
-async function aliviarCpu(h) {
-  const calls = [...h.viewers.values()].flatMap((v) => [v.call, ...v.coCalls.values()]).filter(Boolean);
-  const medidas = (await Promise.all(calls.map(medirEspectador))).filter(Boolean);
-  if (host !== h || !medidas.length) return;
-  if (medidas.some((m) => m.enc && m.enc.limite === 'cpu')) {
-    h.cpuBom = 0; h.cpuRuim++;
-    if (h.cpuRuim >= 2 && h.nivelCpu < NIVEL_CPU_MAX) { h.nivelCpu++; h.cpuRuim = 0; atualizarQualidade(); }
-  } else {
-    h.cpuRuim = 0;
-    if (h.nivelCpu > 0 && ++h.cpuBom >= 15) { h.nivelCpu--; h.cpuBom = 0; atualizarQualidade(); } // ~30 s sem limitação
-  }
-}
-
 async function monitorarRede() {
   const h = host;
   if (!h) return;
-  if (escolha.auto === false) {
+  if (escolha.auto === false) { // no automatic reduction: the chosen resolution and fps are sent as is
     if (h.nivel) { h.nivel = 0; atualizarQualidade(); }
-    await aliviarCpu(h);
     mostrarRede();
     return;
   }
-  if (h.nivelCpu) { h.nivelCpu = 0; h.cpuRuim = 0; h.cpuBom = 0; atualizarQualidade(); }
   if (h.cos.size) medirTelasCo(h);
   const principais = [...h.viewers.values()].filter((v) => v.call);
   const extras = [...h.viewers.values()].flatMap((v) => [...v.coCalls.values()]);
@@ -974,7 +963,7 @@ async function aplicarQualidadeAoVivo() {
   salvarEscolha();
   sincronizarAjustesAoVivo();
   if (!host) return;
-  host.nivel = 0; host.ruim = 0; host.bom = 0; host.nivelCpu = 0; host.cpuRuim = 0; host.cpuBom = 0;
+  host.nivel = 0; host.ruim = 0; host.bom = 0;
   await aplicarCaptura(true);
   atualizarQualidade();
 }
@@ -1593,7 +1582,7 @@ function atualizarBotaoAuto() {
 }
 $('btn-auto').onclick = () => {
   escolha.auto = escolha.auto === false;
-  if (escolha.auto === false && host) { host.nivel = 0; host.ruim = 0; host.bom = 0; atualizarQualidade(); }
+  if (host) { host.nivel = 0; host.ruim = 0; host.bom = 0; atualizarQualidade(); } // reapplies limits for the new mode
   salvarEscolha(); atualizarBotaoAuto(); mostrarRede();
 };
 atualizarBotaoAuto();
