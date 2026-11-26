@@ -185,6 +185,7 @@ function iniciarSeletores() {
     const b = e.target.closest('button'); if (!b) return;
     escolha.audioModo = b.dataset.v; escolha.audio = escolha.audioModo !== 'nenhum';
     marcarSeg('seg-audio', escolha.audioModo);
+    salvarEscolha();
     mostrarAppsAudio();
     // o clique conta como gesto do usuário: pede ao Windows para abrir o assistente (sem janela)
     if (escolha.audioModo === 'aplicativos' && ehWindows && Assistente.estado !== 'conectado') Assistente.abrirPeloProtocolo();
