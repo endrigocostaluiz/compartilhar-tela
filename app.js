@@ -1116,8 +1116,8 @@ const FORMATOS_GRAVACAO = [
   ['video/webm;codecs=vp8,opus', 'webm'],
   ['video/webm', 'webm'],
 ];
-function formatoGravacao() {
-  return window.MediaRecorder ? FORMATOS_GRAVACAO.find(([m]) => MediaRecorder.isTypeSupported(m)) : undefined;
+function formatosGravacao() {
+  return window.MediaRecorder ? FORMATOS_GRAVACAO.filter(([m]) => MediaRecorder.isTypeSupported(m)) : [];
 }
 function carimbo(t) {
   const d = new Date(t), p = (n) => String(n).padStart(2, '0');
@@ -1161,47 +1161,67 @@ function baixarGravacao(arquivo, nome, limpar) {
 }
 
 // Uma "parte" é um arquivo. Trocar a fonte altera as faixas do stream, o que encerra o MediaRecorder: cada troca abre uma parte nova.
+// Se o formato falhar sem gravar nada (ex.: o encoder de H.264 recusa a captura), tenta o próximo formato da lista.
 async function abrirParteGravacao(h) {
   const g = h.gravacao;
-  const [mime, ext] = g.fmt;
+  const [mime, ext] = g.formatos[g.i];
   g.parte++;
   const nome = `gravacao-${carimbo(g.t0)}${g.parte > 1 ? '-parte' + g.parte : ''}.${ext}`;
   const saida = await abrirSaidaGravacao(nome, mime);
   // ~25% above the live bitrate: sharper than what viewers get, still light (720p60 ≈ 5 Mbps)
   const kbps = Math.min(10000, Math.max(2500, Math.round(kbpsBase(escolha.res, escolha.fps) * 1.25)));
   const rec = new MediaRecorder(h.stream, { mimeType: mime, videoBitsPerSecond: kbps * 1000, audioBitsPerSecond: 160000 });
+  const atual = { rec, bytes: 0, pedido: false, erro: '' };
   let fila = Promise.resolve();
-  rec.ondataavailable = (e) => { if (e.data.size) fila = fila.then(() => saida.escrever(e.data)).catch(() => {}); };
-  rec.onerror = () => { if (rec.state !== 'inactive') rec.stop(); };
-  const atual = { rec };
+  rec.ondataavailable = (e) => {
+    if (!e.data.size) return;
+    atual.bytes += e.data.size;
+    fila = fila.then(() => saida.escrever(e.data)).catch(() => {});
+  };
+  rec.onerror = (e) => {
+    const er = e.error || {};
+    atual.erro = `${er.name || 'erro'}${er.message ? ': ' + er.message : ''}`;
+    console.warn('MediaRecorder', mime, atual.erro);
+    if (rec.state !== 'inactive') rec.stop();
+  };
   atual.concluido = new Promise((resolve) => {
     rec.onstop = async () => {
       try {
         await fila;
         const { arquivo, limpar } = await saida.fechar();
-        baixarGravacao(arquivo, nome, limpar);
-        if (host) status($('host-status'), 'Gravação salva: ' + nome, 'ok');
+        if (atual.bytes) {
+          baixarGravacao(arquivo, nome, limpar);
+          if (host) status($('host-status'), 'Gravação salva: ' + nome, 'ok');
+        } else {
+          limpar(); // never offers an empty file
+          if (!atual.pedido && host === h && h.gravacao === g) {
+            g.parte--;
+            if (g.i + 1 < g.formatos.length) { g.i++; await abrirParteGravacao(h); }
+            else { pararGravacao(h); avisarTemporario('A gravação falhou (' + (atual.erro || 'o navegador parou sem gravar nada') + ').'); }
+          }
+        }
       } catch { if (host) avisarTemporario('Não foi possível salvar a gravação.'); }
       resolve();
     };
   });
-  rec.start(1000);
   g.atual = atual;
+  rec.start(1000);
 }
 
 function fecharParteGravacao(g) {
   const a = g.atual;
   g.atual = null;
   if (!a) return Promise.resolve();
+  a.pedido = true;
   if (a.rec.state !== 'inactive') a.rec.stop();
   return a.concluido;
 }
 
 async function iniciarGravacao() {
   const h = host;
-  const fmt = formatoGravacao();
-  if (!h || h.gravacao || !fmt) return;
-  const g = h.gravacao = { fmt, parte: 0, atual: null, t0: Date.now(), timer: setInterval(atualizarBotaoGravar, 1000) };
+  const formatos = formatosGravacao();
+  if (!h || h.gravacao || !formatos.length) return;
+  const g = h.gravacao = { formatos, i: 0, parte: 0, atual: null, t0: Date.now(), timer: setInterval(atualizarBotaoGravar, 1000) };
   try { await abrirParteGravacao(h); }
   catch { if (h.gravacao === g) pararGravacao(h); avisarTemporario('Não foi possível iniciar a gravação.'); }
   atualizarBotaoGravar();
@@ -1218,7 +1238,7 @@ async function pararGravacao(h) {
 
 function atualizarBotaoGravar() {
   const b = $('btn-gravar'), g = host && host.gravacao;
-  const ok = !!formatoGravacao();
+  const ok = formatosGravacao().length > 0;
   b.disabled = !host || !ok;
   b.classList.toggle('gravando', !!g);
   trocarIcone(b, g ? 'i-stop' : 'i-rec');
