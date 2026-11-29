@@ -342,10 +342,16 @@
                   <button type="button" data-v="nenhum">Sem áudio</button>
                 </div>
               </div>
-              <button id="btn-compartilhar" class="btn grande primario brilho">
-                <svg class="ic"><use href="#i-share"/></svg>
-                Iniciar transmissão
-              </button>
+              <div class="v2-iniciar">
+                <button id="btn-compartilhar" class="btn grande primario brilho">
+                  <svg class="ic"><use href="#i-share"/></svg>
+                  Iniciar transmissão
+                </button>
+                <button id="btn-gravar-tela" class="btn grande gravar" title="Grava a tela no seu computador, sem criar sala e sem enviar nada pela internet">
+                  <svg class="ic"><use href="#i-rec"/></svg>
+                  Iniciar gravação
+                </button>
+              </div>
             </div>
             <div class="apps-audio" id="apps-audio" hidden>
               <div class="apps-status" id="apps-status"></div>
@@ -383,7 +389,7 @@
           <!-- Quem compartilha: estúdio -->
           <section id="tela-host" class="tela host" hidden>
             <div class="barra-topo">
-              <div class="marca-mini"><img src="icons/logo.svg" width="28" height="28" alt=""><b>Transmissão</b></div>
+              <div class="marca-mini"><img src="icons/logo.svg" width="28" height="28" alt=""><b id="host-titulo">Transmissão</b></div>
               <div class="status" id="host-status">Preparando…</div>
             </div>
 
@@ -391,7 +397,7 @@
               <div class="host-main">
                 <div class="monitor">
                   <video id="preview" muted playsinline autoplay></video>
-                  <span class="tag tag-live"><i></i>AO VIVO</span>
+                  <span class="tag tag-live"><i></i><span id="host-live-txt">AO VIVO</span></span>
                   <span class="tag tag-tempo mono" id="host-tempo">00:00</span>
                   <span class="tag tag-res mono" id="host-res"></span>
                   <span class="tag tag-rede" id="host-rede">Rede estável</span>
@@ -520,7 +526,14 @@
                   <button id="btn-enviar" class="btn" hidden><svg class="ic"><use href="#i-send"/></svg>Enviar por…</button>
                 </div>
 
-                <button id="btn-parar" class="btn grande perigo"><svg class="ic"><use href="#i-stop"/></svg>Encerrar transmissão</button>
+                <div class="cartao rec-card">
+                  <small>Gravação local</small>
+                  <strong class="mono" id="rec-tempo">00:00</strong>
+                  <p>Formato <b id="rec-formato">MP4</b> · salvo na pasta Downloads ao parar.</p>
+                  <p class="dica">Nada é enviado pela internet e nenhuma sala é criada. Ao trocar de tela/janela, a gravação continua em um novo arquivo (parte 2, 3…).</p>
+                </div>
+
+                <button id="btn-parar" class="btn grande perigo"><svg class="ic"><use href="#i-stop"/></svg><span id="btn-parar-txt">Encerrar transmissão</span></button>
 
                 <div class="stats">
                   <div class="stat"><svg class="ic"><use href="#i-users"/></svg><b><span id="host-qtd">0</span>/<span id="host-max">10</span></b><small>assistindo</small></div>

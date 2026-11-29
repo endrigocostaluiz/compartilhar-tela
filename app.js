@@ -427,7 +427,9 @@ function checarAvisoJanela(vt) {
   }
 }
 
-async function iniciarHost() {
+// modo 'transmissao' (sala + espectadores) ou 'gravacao' (só grava no computador, sem sala)
+async function iniciarHost(modo = 'transmissao') {
+  const gravar = modo === 'gravacao';
   const [w, h] = RESOLUCOES[escolha.res];
   if (escolha.audioModo === 'aplicativos' && ehWindows && Assistente.estado !== 'conectado') Assistente.abrirPeloProtocolo();
   const capt = await capturarTela();
@@ -441,9 +443,13 @@ async function iniciarHost() {
     catch { avisoAudio = 'Assistente de áudio não encontrado: transmitindo sem áudio. Abra o assistente e use "Escolher aplicativos" de novo.'; }
   }
 
+  document.body.classList.toggle('modo-gravacao', gravar);
+  $('host-titulo').textContent = gravar ? 'Gravação' : 'Transmissão';
+  $('host-live-txt').textContent = gravar ? 'GRAVANDO' : 'AO VIVO';
+  $('btn-parar-txt').textContent = gravar ? 'Parar e salvar gravação' : 'Encerrar transmissão';
   mostrar('tela-host');
   const st = $('host-status');
-  status(st, 'Criando sala…');
+  status(st, gravar ? 'Iniciando a gravação…' : 'Criando sala…');
   $('host-max').textContent = MAX_ESPECTADORES;
   $('host-qtd').textContent = '0';
   const vt = capt.getVideoTracks()[0];
@@ -453,9 +459,11 @@ async function iniciarHost() {
 
   // O stream enviado aos espectadores é estável: só as faixas dentro dele são trocadas.
   const stream = new MediaStream([vt]);
-  host = { stream, viewers: new Map(), peer: null, codigo: '', contador: 0, timer: null, ctx: null, audioReal: false, audioLigado: true, nivel: 0, ruim: 0, bom: 0, monitor: null, sinal: null, repasse: escolha.repasse !== false, capChave: '', coPermitido: false, cos: new Map(), coOrdem: 0 };
-  host.monitor = setInterval(monitorarRede, 2000);
-  host.batida = setInterval(() => { if (host && host.codigo) guardarSala(host.codigo); }, 60000);
+  host = { stream, viewers: new Map(), peer: null, codigo: '', contador: 0, timer: null, ctx: null, audioReal: false, audioLigado: true, nivel: 0, ruim: 0, bom: 0, monitor: null, sinal: null, repasse: escolha.repasse !== false, capChave: '', coPermitido: false, cos: new Map(), coOrdem: 0, modo };
+  if (!gravar) {
+    host.monitor = setInterval(monitorarRede, 2000);
+    host.batida = setInterval(() => { if (host && host.codigo) guardarSala(host.codigo); }, 60000);
+  }
   host.audioReal = !!faixaA;
   host.audioOrigem = faixaA ? escolha.audioModo : 'nenhum';
   host.avisoAudio = avisoAudio;
@@ -475,11 +483,19 @@ async function iniciarHost() {
   $('host-res').textContent = `${cfg.width || w}×${cfg.height || h} · ${Math.round(cfg.frameRate || escolha.fps)} fps`;
   $('btn-enviar').hidden = !navigator.share;
   aplicarConteudo();
-  const fixo = retomarCodigo; retomarCodigo = '';
-  abrirSala(host, 0, fixo);
   if (escolha.audioModo === 'captura' && !host.audioReal) {
     host.avisoAudio = 'Sem áudio: marque "compartilhar áudio" ao escolher a tela inteira ou uma aba.';
   }
+  if (gravar) return iniciarModoGravacao(host);
+  const fixo = retomarCodigo; retomarCodigo = '';
+  abrirSala(host, 0, fixo);
+}
+
+// Modo gravação: a gravação começa assim que a captura é escolhida; não há sala nem espectadores.
+async function iniciarModoGravacao(h) {
+  await iniciarGravacao();
+  if (host !== h || !h.gravacao) return;
+  status($('host-status'), 'Gravando. Ao parar, o vídeo é salvo na pasta Downloads.' + (h.avisoAudio ? ' ⚠ ' + h.avisoAudio : ''), 'ok');
 }
 
 function abrirSala(h, tentativa, fixo) {
@@ -1109,6 +1125,7 @@ function aplicarConteudo() {
 // Grava o mesmo stream enviado aos espectadores. Prefere MP4 (H.264 + AAC): toca em qualquer lugar e sobe para YouTube/WhatsApp sem conversão.
 // Durante a gravação os dados vão para o armazenamento privado em disco (OPFS), não para a RAM; ao parar, o arquivo é baixado.
 const FORMATOS_GRAVACAO = [
+  ['video/mp4;codecs=avc1.640032,mp4a.40.2', 'mp4'], // High profile, level 5.0 (covers 1080p60)
   ['video/mp4;codecs=avc1.640028,mp4a.40.2', 'mp4'],
   ['video/mp4;codecs=avc1,mp4a.40.2', 'mp4'],
   ['video/mp4', 'mp4'],
@@ -1168,9 +1185,11 @@ async function abrirParteGravacao(h) {
   g.parte++;
   const nome = `gravacao-${carimbo(g.t0)}${g.parte > 1 ? '-parte' + g.parte : ''}.${ext}`;
   const saida = await abrirSaidaGravacao(nome, mime);
-  // ~25% above the live bitrate: sharper than what viewers get, still light (720p60 ≈ 5 Mbps)
-  const kbps = Math.min(10000, Math.max(2500, Math.round(kbpsBase(escolha.res, escolha.fps) * 1.25)));
-  const rec = new MediaRecorder(h.stream, { mimeType: mime, videoBitsPerSecond: kbps * 1000, audioBitsPerSecond: 160000 });
+  // High fidelity: ~0.16 bit/pixel (1080p60 ≈ 20 Mbps, 1080p30 ≈ 10 Mbps, 720p60 ≈ 9 Mbps). The browser's real-time
+  // encoder needs far more bitrate than x264 for the same sharpness, so the live-stream bitrate would look soft here.
+  const [lw, lh] = RESOLUCOES[escolha.res];
+  const kbps = Math.min(30000, Math.max(6000, Math.round((lw * lh * escolha.fps * 0.16) / 1000)));
+  const rec = new MediaRecorder(h.stream, { mimeType: mime, videoBitsPerSecond: kbps * 1000, audioBitsPerSecond: 192000 });
   const atual = { rec, bytes: 0, pedido: false, erro: '' };
   let fila = Promise.resolve();
   rec.ondataavailable = (e) => {
@@ -1197,7 +1216,7 @@ async function abrirParteGravacao(h) {
           if (!atual.pedido && host === h && h.gravacao === g) {
             g.parte--;
             if (g.i + 1 < g.formatos.length) { g.i++; await abrirParteGravacao(h); }
-            else { pararGravacao(h); avisarTemporario('A gravação falhou (' + (atual.erro || 'o navegador parou sem gravar nada') + ').'); }
+            else falharGravacao(h, atual.erro || 'o navegador parou sem gravar nada');
           }
         }
       } catch { if (host) avisarTemporario('Não foi possível salvar a gravação.'); }
@@ -1217,13 +1236,20 @@ function fecharParteGravacao(g) {
   return a.concluido;
 }
 
+// In recording mode the message stays on screen (there is nothing else to do there); otherwise it is a temporary notice.
+function falharGravacao(h, motivo) {
+  pararGravacao(h);
+  const msg = 'A gravação falhou (' + motivo + ').';
+  if (h.modo === 'gravacao') status($('host-status'), msg, 'erro'); else avisarTemporario(msg);
+}
+
 async function iniciarGravacao() {
   const h = host;
   const formatos = formatosGravacao();
   if (!h || h.gravacao || !formatos.length) return;
   const g = h.gravacao = { formatos, i: 0, parte: 0, atual: null, t0: Date.now(), timer: setInterval(atualizarBotaoGravar, 1000) };
   try { await abrirParteGravacao(h); }
-  catch { if (h.gravacao === g) pararGravacao(h); avisarTemporario('Não foi possível iniciar a gravação.'); }
+  catch { if (h.gravacao === g) falharGravacao(h, 'não foi possível iniciar'); }
   atualizarBotaoGravar();
 }
 
@@ -1238,6 +1264,10 @@ async function pararGravacao(h) {
 
 function atualizarBotaoGravar() {
   const b = $('btn-gravar'), g = host && host.gravacao;
+  if (g) {
+    $('rec-tempo').textContent = formatarTempo(Math.floor((Date.now() - g.t0) / 1000));
+    $('rec-formato').textContent = g.formatos[g.i][1].toUpperCase();
+  }
   const ok = formatosGravacao().length > 0;
   b.disabled = !host || !ok;
   b.classList.toggle('gravando', !!g);
@@ -1255,7 +1285,7 @@ function pararHost() {
   clearInterval(h.monitor);
   clearInterval(h.sinal);
   clearInterval(h.batida);
-  esquecerSala(); // encerrou de propósito: não oferece retomar
+  if (h.modo !== 'gravacao') esquecerSala(); // encerrou de propósito: não oferece retomar
   clearInterval(vuTimer); vuNodes = null;
   Assistente.pararCaptura();
   $('host-audio-apps').hidden = true;
@@ -1271,6 +1301,7 @@ function pararHost() {
   if (h.ctx) h.ctx.close().catch(() => {});
   $('preview').srcObject = null;
   if ($('aviso-janela')) $('aviso-janela').hidden = true;
+  document.body.classList.remove('modo-gravacao');
   mostrar('tela-inicio');
   mostrarRetomar();
   if (escolha.audioModo !== 'aplicativos') Assistente.desligar();
@@ -1709,7 +1740,9 @@ function sairViewer() {
 }
 
 // ---------- Eventos ----------
-$('btn-compartilhar').onclick = iniciarHost;
+$('btn-compartilhar').onclick = () => iniciarHost();
+$('btn-gravar-tela').onclick = () => iniciarHost('gravacao');
+if (!formatosGravacao().length) { $('btn-gravar-tela').disabled = true; $('btn-gravar-tela').title = 'Este navegador não suporta gravação de vídeo.'; }
 $('btn-retomar').onclick = () => { const s = salaSalva(); if (s) { retomarCodigo = s.codigo; iniciarHost(); } };
 $('btn-descartar').onclick = () => { esquecerSala(); mostrarRetomar(); };
 mostrarRetomar();
@@ -1959,6 +1992,7 @@ document.querySelectorAll('.btn-dica').forEach((d) => {
 if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
   $('btn-compartilhar').disabled = true;
   $('btn-compartilhar').lastChild.textContent = 'Compartilhar (indisponível neste dispositivo)';
+  $('btn-gravar-tela').disabled = true;
 }
 
 // Entrar direto por link ?sala=CODIGO (página focada só no player)

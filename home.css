@@ -39,7 +39,8 @@ main { max-width: none; padding: 0; }
 .v2-cmd-linha .seg button { min-width: 62px; }
 .v2-audio { flex-direction: column; align-items: flex-start; gap: 10px; }
 .v2-audio i { margin-bottom: 2px; }
-.v2-cmd-linha #btn-compartilhar { flex: 1 1 220px; margin-left: auto; min-height: 50px; }
+.v2-iniciar { display: flex; gap: 10px; flex: 1 1 380px; margin-left: auto; }
+.v2-iniciar .btn { flex: 1 1 0; min-width: 0; min-height: 50px; justify-content: center; }
 .v2-cmd .dica { margin: 0; }
 .v2-entrar { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; padding-top: 14px; border-top: 1px solid var(--borda); color: var(--mut); font-size: .92rem; }
 .v2-entrar form { width: min(340px, 100%); }
@@ -217,7 +218,7 @@ html.app-instalado body.foco .v2-hero { min-height: 0; display: block; padding: 
 html.app-instalado body.foco.transmitindo .v2-cmd-wrap { max-width: 1180px; }
 html.app-instalado body.foco.assistindo .v2-cmd-wrap { max-width: 1100px; }
 html.app-instalado .v2-cmd-linha { gap: 16px; }
-html.app-instalado .v2-cmd-linha #btn-compartilhar { flex-basis: 100%; margin-left: 0; }
+html.app-instalado .v2-cmd-linha .v2-iniciar { flex-basis: 100%; margin-left: 0; }
 
 /* ===== Efeitos de fundo interativos (ver fx.js) ===== */
 .fx { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 0; }
@@ -276,7 +277,7 @@ html.app-instalado .v2-cmd-linha .seg { width: 100%; }
 html.app-instalado .v2-cmd-linha .seg button { flex: 1 1 0; min-width: 0; }
 html.app-instalado .v2-cmd-linha .v2-audio-grupo { grid-column: 1 / -1; }
 html.app-instalado .v2-cmd-linha .v2-audio-grupo .seg button { flex: 1 1 auto; }
-html.app-instalado .v2-cmd-linha #btn-compartilhar { grid-column: 1 / -1; flex: none; margin-left: 0; width: 100%; }
+html.app-instalado .v2-cmd-linha .v2-iniciar { grid-column: 1 / -1; flex: none; margin-left: 0; width: 100%; }
 html.app-instalado .v2-entrar form { flex: 1 1 280px; width: auto; max-width: 440px; }
 @media (max-width: 560px) {
   html.app-instalado .v2-cmd-linha { grid-template-columns: 1fr; }
