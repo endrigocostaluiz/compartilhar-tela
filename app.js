@@ -144,6 +144,10 @@ function novoCodigo() {
   return Array.from(b, (x) => ALFABETO[x % ALFABETO.length]).join('');
 }
 function limparCodigo(s) { return (s || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6); }
+function formatarTempo(seg) {
+  const f = (n) => String(n).padStart(2, '0');
+  return (seg >= 3600 ? f(Math.floor(seg / 3600)) + ':' : '') + f(Math.floor(seg / 60) % 60) + ':' + f(seg % 60);
+}
 function criarPeer(id) { return new Peer(id, { config: { iceServers: iceServers() } }); }
 function trocarIcone(btn, icone) { btn.querySelector('use').setAttribute('href', '#' + icone); }
 async function copiar(texto) {
@@ -464,10 +468,9 @@ async function iniciarHost() {
   const t0 = Date.now();
   $('host-tempo').textContent = '00:00';
   host.timer = setInterval(() => {
-    const seg = Math.floor((Date.now() - t0) / 1000);
-    const f = (n) => String(n).padStart(2, '0');
-    $('host-tempo').textContent = (seg >= 3600 ? f(Math.floor(seg / 3600)) + ':' : '') + f(Math.floor(seg / 60) % 60) + ':' + f(seg % 60);
+    $('host-tempo').textContent = formatarTempo(Math.floor((Date.now() - t0) / 1000));
   }, 1000);
+  atualizarBotaoGravar();
   const cfg = vt.getSettings();
   $('host-res').textContent = `${cfg.width || w}×${cfg.height || h} · ${Math.round(cfg.frameRate || escolha.fps)} fps`;
   $('btn-enviar').hidden = !navigator.share;
@@ -982,6 +985,7 @@ async function trocarFonte() {
   if (!host) return;
   const h = host;
   const btn = $('btn-trocar');
+  let gravacao = null;
   btn.disabled = true;
   try {
     const capt = await capturarTela(); // o navegador abre o seletor outra vez
@@ -993,6 +997,8 @@ async function trocarFonte() {
     if ('contentHint' in novoV) novoV.contentHint = conteudo;
     checarAvisoJanela(novoV);
 
+    gravacao = h.gravacao;
+    if (gravacao) await fecharParteGravacao(gravacao); // the swap below changes the stream's tracks; recording resumes as a new part
     const velhoV = h.stream.getVideoTracks()[0];
     const velhoA = h.stream.getAudioTracks()[0];
     // Áudio de aplicativos (ou "nenhum") não depende da captura de tela: continua o mesmo.
@@ -1032,6 +1038,10 @@ async function trocarFonte() {
     if (h.audioOrigem === 'captura' && !h.audioReal) status($('host-status'), 'Tela trocada, mas a nova fonte está sem áudio.', 'ok');
   } finally {
     btn.disabled = false;
+    // reopens the recording on the new tracks (only if it was open here and is still wanted)
+    if (gravacao && host === h && h.gravacao === gravacao && !gravacao.atual) {
+      try { await abrirParteGravacao(h); } catch { pararGravacao(h); avisarTemporario('A gravação parou ao trocar de tela.'); }
+    }
   }
 }
 
@@ -1095,10 +1105,132 @@ function aplicarConteudo() {
   atualizarQualidade();
 }
 
+// ---- Gravação local ----
+// Grava o mesmo stream enviado aos espectadores. Prefere MP4 (H.264 + AAC): toca em qualquer lugar e sobe para YouTube/WhatsApp sem conversão.
+// Durante a gravação os dados vão para o armazenamento privado em disco (OPFS), não para a RAM; ao parar, o arquivo é baixado.
+const FORMATOS_GRAVACAO = [
+  ['video/mp4;codecs=avc1.640028,mp4a.40.2', 'mp4'],
+  ['video/mp4;codecs=avc1,mp4a.40.2', 'mp4'],
+  ['video/mp4', 'mp4'],
+  ['video/webm;codecs=vp9,opus', 'webm'],
+  ['video/webm;codecs=vp8,opus', 'webm'],
+  ['video/webm', 'webm'],
+];
+function formatoGravacao() {
+  return window.MediaRecorder ? FORMATOS_GRAVACAO.find(([m]) => MediaRecorder.isTypeSupported(m)) : undefined;
+}
+function carimbo(t) {
+  const d = new Date(t), p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+}
+
+// Destino dos pedaços gravados: arquivo no OPFS (não ocupa RAM) ou, sem suporte, blobs em memória.
+async function abrirSaidaGravacao(nome, mime) {
+  try {
+    const dir = await navigator.storage.getDirectory();
+    const fh = await dir.getFileHandle(nome, { create: true });
+    const w = await fh.createWritable();
+    return {
+      escrever: (b) => w.write(b),
+      fechar: async () => { await w.close(); return { arquivo: await fh.getFile(), limpar: () => dir.removeEntry(nome).catch(() => {}) }; },
+    };
+  } catch {}
+  const blobs = [];
+  return {
+    escrever: async (b) => { blobs.push(b); },
+    fechar: async () => ({ arquivo: new Blob(blobs, { type: mime }), limpar: () => {} }),
+  };
+}
+
+// Arquivos do OPFS que sobraram (aba fechada no meio do download) são apagados depois de 1 hora.
+(async () => {
+  try {
+    const dir = await navigator.storage.getDirectory();
+    for await (const [nome, h] of dir.entries()) {
+      if (h.kind === 'file' && nome.startsWith('gravacao-') && Date.now() - (await h.getFile()).lastModified > 3600000) await dir.removeEntry(nome).catch(() => {});
+    }
+  } catch {}
+})();
+
+function baixarGravacao(arquivo, nome, limpar) {
+  const url = URL.createObjectURL(arquivo);
+  const a = document.createElement('a');
+  a.href = url; a.download = nome;
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => { URL.revokeObjectURL(url); limpar(); }, 300000); // keeps the file readable while the browser copies it
+}
+
+// Uma "parte" é um arquivo. Trocar a fonte altera as faixas do stream, o que encerra o MediaRecorder: cada troca abre uma parte nova.
+async function abrirParteGravacao(h) {
+  const g = h.gravacao;
+  const [mime, ext] = g.fmt;
+  g.parte++;
+  const nome = `gravacao-${carimbo(g.t0)}${g.parte > 1 ? '-parte' + g.parte : ''}.${ext}`;
+  const saida = await abrirSaidaGravacao(nome, mime);
+  // ~25% above the live bitrate: sharper than what viewers get, still light (720p60 ≈ 5 Mbps)
+  const kbps = Math.min(10000, Math.max(2500, Math.round(kbpsBase(escolha.res, escolha.fps) * 1.25)));
+  const rec = new MediaRecorder(h.stream, { mimeType: mime, videoBitsPerSecond: kbps * 1000, audioBitsPerSecond: 160000 });
+  let fila = Promise.resolve();
+  rec.ondataavailable = (e) => { if (e.data.size) fila = fila.then(() => saida.escrever(e.data)).catch(() => {}); };
+  rec.onerror = () => { if (rec.state !== 'inactive') rec.stop(); };
+  const atual = { rec };
+  atual.concluido = new Promise((resolve) => {
+    rec.onstop = async () => {
+      try {
+        await fila;
+        const { arquivo, limpar } = await saida.fechar();
+        baixarGravacao(arquivo, nome, limpar);
+        if (host) status($('host-status'), 'Gravação salva: ' + nome, 'ok');
+      } catch { if (host) avisarTemporario('Não foi possível salvar a gravação.'); }
+      resolve();
+    };
+  });
+  rec.start(1000);
+  g.atual = atual;
+}
+
+function fecharParteGravacao(g) {
+  const a = g.atual;
+  g.atual = null;
+  if (!a) return Promise.resolve();
+  if (a.rec.state !== 'inactive') a.rec.stop();
+  return a.concluido;
+}
+
+async function iniciarGravacao() {
+  const h = host;
+  const fmt = formatoGravacao();
+  if (!h || h.gravacao || !fmt) return;
+  const g = h.gravacao = { fmt, parte: 0, atual: null, t0: Date.now(), timer: setInterval(atualizarBotaoGravar, 1000) };
+  try { await abrirParteGravacao(h); }
+  catch { if (h.gravacao === g) pararGravacao(h); avisarTemporario('Não foi possível iniciar a gravação.'); }
+  atualizarBotaoGravar();
+}
+
+async function pararGravacao(h) {
+  const g = h.gravacao;
+  if (!g) return;
+  h.gravacao = null;
+  clearInterval(g.timer);
+  atualizarBotaoGravar();
+  await fecharParteGravacao(g);
+}
+
+function atualizarBotaoGravar() {
+  const b = $('btn-gravar'), g = host && host.gravacao;
+  const ok = !!formatoGravacao();
+  b.disabled = !host || !ok;
+  b.classList.toggle('gravando', !!g);
+  trocarIcone(b, g ? 'i-stop' : 'i-rec');
+  b.querySelector('span').textContent = !ok ? 'Gravação indisponível' : g ? `Gravando ${formatarTempo(Math.floor((Date.now() - g.t0) / 1000))} · parar` : 'Gravar';
+}
+
 function pararHost() {
   if (!host) return;
   const h = host;
+  pararGravacao(h); // calls recorder.stop() before the tracks end, so the last chunk is kept
   host = null;
+  atualizarBotaoGravar();
   clearInterval(h.timer);
   clearInterval(h.monitor);
   clearInterval(h.sinal);
@@ -1563,6 +1695,7 @@ $('btn-descartar').onclick = () => { esquecerSala(); mostrarRetomar(); };
 mostrarRetomar();
 $('btn-parar').onclick = pararHost;
 $('btn-trocar').onclick = trocarFonte;
+$('btn-gravar').onclick = () => { if (host) host.gravacao ? pararGravacao(host) : iniciarGravacao(); };
 function atualizarBotaoRepasse() {
   const b = $('btn-repasse'), lig = escolha.repasse !== false;
   b.querySelector('span').textContent = lig ? 'Repasse entre espectadores: ligado' : 'Repasse entre espectadores: desligado';

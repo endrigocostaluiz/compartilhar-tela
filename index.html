@@ -251,6 +251,7 @@
       <symbol id="i-pip" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2.5"/><rect x="12" y="12" width="7" height="5" rx="1"/></symbol>
       <symbol id="i-exit" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></symbol>
       <symbol id="i-stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="3"/></symbol>
+      <symbol id="i-rec" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4" fill="currentColor"/></symbol>
       <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></symbol>
       <symbol id="i-gauge" viewBox="0 0 24 24"><path d="M4 18a8 8 0 1 1 16 0M12 18l4-6"/></symbol>
       <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
@@ -491,6 +492,14 @@
                       <span class="btn-dica" tabindex="0" role="button" aria-label="Ajuda sobre Áudio da transmissão">
                         <span class="btn-dica-ico">?</span>
                         <span class="btn-dica-balao"><b>Áudio enviado:</b> liga ou silencia o som que você está transmitindo a qualquer momento durante a live.</span>
+                      </span>
+                    </button>
+                    <button id="btn-gravar" class="btn" type="button">
+                      <svg class="ic"><use href="#i-rec"/></svg>
+                      <span>Gravar</span>
+                      <span class="btn-dica" tabindex="0" role="button" aria-label="Ajuda sobre Gravar">
+                        <span class="btn-dica-ico">?</span>
+                        <span class="btn-dica-balao"><b>Gravar:</b> salva um vídeo desta transmissão no seu computador (pasta Downloads), em MP4 quando o navegador suporta, que funciona no YouTube e no WhatsApp. Ao trocar de tela/janela, a gravação continua em um novo arquivo (parte 2, 3…). A gravação usa um pouco mais do processador.</span>
                       </span>
                     </button>
                   </div>
