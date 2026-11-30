@@ -321,7 +321,11 @@ function alvoCaptura() {
   const p = host ? perfil(diretos()) : { escala: 1, fps: escolha.fps };
   return { largura: Math.round(w / p.escala), altura: Math.round(h / p.escala), fps: p.fps };
 }
-function restricoesVideo() {
+// Recording asks the browser for the screen's own resolution (up to 4K) and 60 fps. The live stream is then scaled down
+// at the sender (aplicarEmSender), so viewers still get the chosen quality while the recording keeps full detail.
+const gravandoNativo = (h = host) => !!h && (h.modo === 'gravacao' || !!h.gravacao);
+function restricoesVideo(nativo = gravandoNativo()) {
+  if (nativo) return { width: { ideal: 3840 }, height: { ideal: 2160 }, frameRate: { ideal: 60 } };
   const t = alvoCaptura();
   // No "max" on frameRate: a hard cap set at capture time can block raising the rate later (the sender already caps fps)
   return { width: { ideal: t.largura }, height: { ideal: t.altura }, frameRate: { ideal: t.fps } };
@@ -339,7 +343,7 @@ function avisarTemporario(texto) {
 async function aplicarCaptura(forcar) {
   if (!host) return;
   const t = alvoCaptura();
-  const chave = `${t.largura}x${t.altura}@${t.fps}`;
+  const chave = gravandoNativo() ? 'nativo' : `${t.largura}x${t.altura}@${t.fps}`;
   if (!forcar && chave === host.capChave) return;
   host.capChave = chave;
   try { await host.stream.getVideoTracks()[0].applyConstraints(restricoesVideo()); }
@@ -348,10 +352,10 @@ async function aplicarCaptura(forcar) {
 }
 
 // Abre o seletor do navegador. Devolve null se o usuário cancelar.
-async function capturarTela() {
+async function capturarTela(nativo) {
   try {
     return await navigator.mediaDevices.getDisplayMedia({
-      video: restricoesVideo(),
+      video: restricoesVideo(nativo),
       audio: escolha.audioModo === 'captura' ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false } : false,
     });
   } catch (e) {
@@ -432,7 +436,7 @@ async function iniciarHost(modo = 'transmissao') {
   const gravar = modo === 'gravacao';
   const [w, h] = RESOLUCOES[escolha.res];
   if (escolha.audioModo === 'aplicativos' && ehWindows && Assistente.estado !== 'conectado') Assistente.abrirPeloProtocolo();
-  const capt = await capturarTela();
+  const capt = await capturarTela(gravar);
   if (!capt) return;
 
   // áudio: todo o áudio (da captura), aplicativos escolhidos (assistente) ou nenhum
@@ -453,7 +457,7 @@ async function iniciarHost(modo = 'transmissao') {
   $('host-max').textContent = MAX_ESPECTADORES;
   $('host-qtd').textContent = '0';
   const vt = capt.getVideoTracks()[0];
-  try { await vt.applyConstraints(restricoesVideo()); } catch {}
+  try { await vt.applyConstraints(restricoesVideo(gravar)); } catch {}
   vt.onended = pararHost; // botão "Parar compartilhamento" do navegador
   checarAvisoJanela(vt);
 
@@ -1004,7 +1008,7 @@ async function trocarFonte() {
   let gravacao = null;
   btn.disabled = true;
   try {
-    const capt = await capturarTela(); // o navegador abre o seletor outra vez
+    const capt = await capturarTela(gravandoNativo(h)); // o navegador abre o seletor outra vez
     if (!capt || host !== h) { if (capt) capt.getTracks().forEach((t) => t.stop()); return; }
 
     const novoV = capt.getVideoTracks()[0];
@@ -1125,7 +1129,8 @@ function aplicarConteudo() {
 // Grava o mesmo stream enviado aos espectadores. Prefere MP4 (H.264 + AAC): toca em qualquer lugar e sobe para YouTube/WhatsApp sem conversão.
 // Durante a gravação os dados vão para o armazenamento privado em disco (OPFS), não para a RAM; ao parar, o arquivo é baixado.
 const FORMATOS_GRAVACAO = [
-  ['video/mp4;codecs=avc1.640032,mp4a.40.2', 'mp4'], // High profile, level 5.0 (covers 1080p60)
+  ['video/mp4;codecs=avc1.640034,mp4a.40.2', 'mp4'], // High profile, level 5.2 (covers 4K60)
+  ['video/mp4;codecs=avc1.640032,mp4a.40.2', 'mp4'],
   ['video/mp4;codecs=avc1.640028,mp4a.40.2', 'mp4'],
   ['video/mp4;codecs=avc1,mp4a.40.2', 'mp4'],
   ['video/mp4', 'mp4'],
@@ -1169,6 +1174,41 @@ async function abrirSaidaGravacao(nome, mime) {
   } catch {}
 })();
 
+// MediaRecorder writes a stream without index/duration: players cannot seek. Remuxing (no re-encoding, so no quality loss)
+// rewrites the container with a proper index. If anything fails, the original file is delivered as is.
+let gravacoesPendentes = 0;
+window.addEventListener('beforeunload', (e) => { if (gravacoesPendentes) { e.preventDefault(); e.returnValue = ''; } });
+
+async function tornarBuscavel(arquivo, nome, ext, mime) {
+  try {
+    const mb = await import('./vendor/mediabunny.min.mjs');
+    const input = new mb.Input({ source: new mb.BlobSource(arquivo), formats: [mb.MP4, mb.WEBM, mb.MATROSKA] });
+    const format = ext === 'mp4' ? new mb.Mp4OutputFormat({ fastStart: false }) : new mb.WebMOutputFormat();
+    let alvo, concluir;
+    try {
+      const dir = await navigator.storage.getDirectory();
+      const tmp = 'gravacao-final-' + nome;
+      const fh = await dir.getFileHandle(tmp, { create: true });
+      const w = await fh.createWritable();
+      alvo = new mb.StreamTarget(w);
+      concluir = async () => { try { await w.close(); } catch {} return { arquivo: await fh.getFile(), limpar: () => dir.removeEntry(tmp).catch(() => {}) }; };
+    } catch {
+      alvo = new mb.BufferTarget();
+      concluir = async () => ({ arquivo: new Blob([alvo.buffer], { type: mime }), limpar: () => {} });
+    }
+    const output = new mb.Output({ format, target: alvo });
+    const conv = await mb.Conversion.init({ input, output });
+    if (!conv.isValid) throw new Error('conversão inválida');
+    await conv.execute();
+    const pronto = await concluir();
+    if (!pronto.arquivo.size) throw new Error('arquivo vazio');
+    return pronto;
+  } catch (e) {
+    console.warn('Não foi possível indexar a gravação; entregando o arquivo original.', e);
+    return null;
+  }
+}
+
 function baixarGravacao(arquivo, nome, limpar) {
   const url = URL.createObjectURL(arquivo);
   const a = document.createElement('a');
@@ -1185,10 +1225,10 @@ async function abrirParteGravacao(h) {
   g.parte++;
   const nome = `gravacao-${carimbo(g.t0)}${g.parte > 1 ? '-parte' + g.parte : ''}.${ext}`;
   const saida = await abrirSaidaGravacao(nome, mime);
-  // High fidelity: ~0.16 bit/pixel (1080p60 ≈ 20 Mbps, 1080p30 ≈ 10 Mbps, 720p60 ≈ 9 Mbps). The browser's real-time
-  // encoder needs far more bitrate than x264 for the same sharpness, so the live-stream bitrate would look soft here.
-  const [lw, lh] = RESOLUCOES[escolha.res];
-  const kbps = Math.min(30000, Math.max(6000, Math.round((lw * lh * escolha.fps * 0.16) / 1000)));
+  // Near-lossless look: ~0.25 bit/pixel of the real capture (1080p60 ≈ 31 Mbps, 1440p60 ≈ 55 Mbps; capped at 60 Mbps).
+  // The browser's real-time encoder needs far more bitrate than x264 for the same sharpness.
+  const cfg = h.stream.getVideoTracks()[0].getSettings();
+  const kbps = Math.min(60000, Math.max(12000, Math.round(((cfg.width || 1920) * (cfg.height || 1080) * Math.max(cfg.frameRate || 60, 30) * 0.25) / 1000)));
   const rec = new MediaRecorder(h.stream, { mimeType: mime, videoBitsPerSecond: kbps * 1000, audioBitsPerSecond: 192000 });
   const atual = { rec, bytes: 0, pedido: false, erro: '' };
   let fila = Promise.resolve();
@@ -1207,11 +1247,19 @@ async function abrirParteGravacao(h) {
     rec.onstop = async () => {
       try {
         await fila;
-        const { arquivo, limpar } = await saida.fechar();
+        const original = await saida.fechar();
         if (atual.bytes) {
-          baixarGravacao(arquivo, nome, limpar);
+          gravacoesPendentes++;
+          try {
+            if (host) status($('host-status'), 'Finalizando o arquivo da gravação…', 'ok');
+            const final = await tornarBuscavel(original.arquivo, nome, ext, mime);
+            if (final) original.limpar();
+            const { arquivo, limpar } = final || original;
+            baixarGravacao(arquivo, nome, limpar);
+          } finally { gravacoesPendentes--; }
           if (host) status($('host-status'), 'Gravação salva: ' + nome, 'ok');
         } else {
+          const { limpar } = original;
           limpar(); // never offers an empty file
           if (!atual.pedido && host === h && h.gravacao === g) {
             g.parte--;
@@ -1248,8 +1296,14 @@ async function iniciarGravacao() {
   const formatos = formatosGravacao();
   if (!h || h.gravacao || !formatos.length) return;
   const g = h.gravacao = { formatos, i: 0, parte: 0, atual: null, t0: Date.now(), timer: setInterval(atualizarBotaoGravar, 1000) };
-  try { await abrirParteGravacao(h); }
-  catch { if (h.gravacao === g) falharGravacao(h, 'não foi possível iniciar'); }
+  try {
+    if (h.modo !== 'gravacao') { // during a broadcast, switch the capture to native size before the encoder starts (a size change mid-file breaks MP4)
+      await aplicarCaptura(true);
+      atualizarQualidade();
+      await new Promise((r) => setTimeout(r, 400));
+    }
+    if (h.gravacao === g) await abrirParteGravacao(h);
+  } catch { if (h.gravacao === g) falharGravacao(h, 'não foi possível iniciar'); }
   atualizarBotaoGravar();
 }
 
@@ -1260,6 +1314,7 @@ async function pararGravacao(h) {
   clearInterval(g.timer);
   atualizarBotaoGravar();
   await fecharParteGravacao(g);
+  if (host === h && h.modo !== 'gravacao') { await aplicarCaptura(true); atualizarQualidade(); } // back to the broadcast's own size
 }
 
 function atualizarBotaoGravar() {

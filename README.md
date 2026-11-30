@@ -37,6 +37,14 @@ Quem transmite pode deixar **até 3 espectadores** transmitirem a própria tela 
 - Só vídeo: o áudio do convidado não é enviado (voltaria a ser capturado por quem usa "todo o áudio" e causaria eco).
 - Os convidados contam entre os 10 espectadores da sala.
 
+## Gravação local
+
+- **Iniciar gravação** (página inicial) grava só no computador: sem sala, sem espectadores, sem enviar nada. Dentro de uma transmissão, o botão **Gravar** grava a mesma sessão.
+- A captura pede ao navegador a resolução original da tela (até 4K) e 60 fps. Numa transmissão, o vídeo enviado é reduzido no remetente; a gravação mantém o tamanho cheio.
+- Formato preferido: MP4 (H.264 High + AAC); sem suporte, WebM. Bitrate ≈ 0,25 bit/pixel (1080p60 ≈ 31 Mbps, teto de 60 Mbps), por isso os arquivos são grandes (~14 GB/h em 1080p60).
+- Durante a gravação os dados vão para o OPFS (disco), não para a RAM. Ao parar, o arquivo é remuxado (sem recodificar) com `vendor/mediabunny.min.mjs` para ganhar índice e duração (permite avançar/voltar no player) e baixado. Se o remux falhar, baixa o arquivo original.
+- `vendor/mediabunny.min.mjs`: [mediabunny](https://github.com/Vanilagy/mediabunny) 1.66.5 (MPL-2.0), bundle reduzido gerado com esbuild a partir de `Input`, `Output`, `Conversion`, `BlobSource`, `StreamTarget`, `BufferTarget`, `Mp4OutputFormat`, `WebMOutputFormat`. Só é carregado quando uma gravação termina.
+
 ## Assistente de áudio (opcional, só Windows)
 
 Por padrão a transmissão envia **todo o áudio** do sistema (ou da aba), como qualquer site faz. O navegador não

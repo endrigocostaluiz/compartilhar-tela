@@ -479,7 +479,8 @@ body.cinema-ativo, body.janela-ativa { overflow: hidden; }
 body.modo-gravacao .rec-card { display: flex; }
 body.modo-gravacao .cartao.sala, body.modo-gravacao .stats, body.modo-gravacao #host-co, body.modo-gravacao .lista-box,
 body.modo-gravacao #btn-repasse, body.modo-gravacao #btn-co, body.modo-gravacao #btn-auto, body.modo-gravacao #btn-gravar,
-body.modo-gravacao #host-rede { display: none !important; }
+body.modo-gravacao #host-rede,
+body.modo-gravacao .grupo:has(#live-res), body.modo-gravacao .grupo:has(#live-fps) { display: none !important; }
 #btn-gravar.gravando { color: #fecdd3; border-color: rgba(251,113,133,.45); background: rgba(251,113,133,.12); }
 #btn-audio-host.desligado { color: #fcd34d; border-color: rgba(251,191,36,.45); background: rgba(251,191,36,.1); }
 @media (max-width: 760px) { .host-ajustes { grid-template-columns: 1fr; } }
