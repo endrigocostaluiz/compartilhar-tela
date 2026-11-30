@@ -468,7 +468,7 @@ body.cinema-ativo, body.janela-ativa { overflow: hidden; }
 .host-botoes .btn { flex: 1 1 auto; position: relative; justify-content: flex-start; gap: 8px; padding-right: 12px; }
 .host-botoes .btn:disabled { opacity: .55; }
 .host-botoes .btn > span:first-of-type { flex: 1 1 auto; text-align: left; }
-#btn-gravar .ic, #btn-gravar-tela .ic { color: var(--err); }
+#btn-gravar .ic, #btn-gravar-tela .ic, #btn-gravar-viewer .ic { color: var(--err); }
 .btn.gravar { background: rgba(251,113,133,.1); border-color: rgba(251,113,133,.4); color: #fecdd3; }
 .btn.gravar:hover { background: rgba(251,113,133,.22); }
 /* Modo gravação: mesma tela do host, sem nada de sala, espectadores ou rede */
@@ -481,7 +481,7 @@ body.modo-gravacao .cartao.sala, body.modo-gravacao .stats, body.modo-gravacao #
 body.modo-gravacao #btn-repasse, body.modo-gravacao #btn-co, body.modo-gravacao #btn-auto, body.modo-gravacao #btn-gravar,
 body.modo-gravacao #host-rede,
 body.modo-gravacao .grupo:has(#live-res), body.modo-gravacao .grupo:has(#live-fps) { display: none !important; }
-#btn-gravar.gravando { color: #fecdd3; border-color: rgba(251,113,133,.45); background: rgba(251,113,133,.12); }
+.btn.gravando { color: #fecdd3; border-color: rgba(251,113,133,.45); background: rgba(251,113,133,.12); }
 #btn-audio-host.desligado { color: #fcd34d; border-color: rgba(251,191,36,.45); background: rgba(251,191,36,.1); }
 @media (max-width: 760px) { .host-ajustes { grid-template-columns: 1fr; } }
 

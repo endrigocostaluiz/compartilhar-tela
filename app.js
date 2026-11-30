@@ -1217,6 +1217,12 @@ function baixarGravacao(arquivo, nome, limpar) {
   setTimeout(() => { URL.revokeObjectURL(url); limpar(); }, 300000); // keeps the file readable while the browser copies it
 }
 
+// The recorder serves two owners: the host (its capture) and the viewer (the stream it receives). Messages go to each one's status line.
+function avisarGravacao(h, msg, tipo) {
+  if (h === host) status($('host-status'), msg, tipo);
+  else if (h === viewer) status($('viewer-status'), msg, tipo);
+}
+
 // Uma "parte" é um arquivo. Trocar a fonte altera as faixas do stream, o que encerra o MediaRecorder: cada troca abre uma parte nova.
 // Se o formato falhar sem gravar nada (ex.: o encoder de H.264 recusa a captura), tenta o próximo formato da lista.
 async function abrirParteGravacao(h) {
@@ -1227,10 +1233,12 @@ async function abrirParteGravacao(h) {
   const saida = await abrirSaidaGravacao(nome, mime);
   // Near-lossless look: ~0.25 bit/pixel of the real capture (1080p60 ≈ 31 Mbps, 1440p60 ≈ 55 Mbps; capped at 60 Mbps).
   // The browser's real-time encoder needs far more bitrate than x264 for the same sharpness.
+  // A viewer records what it received (already compressed by the broadcast), so a lower rate is enough.
+  const noViewer = h.modo === 'viewer';
   const cfg = h.stream.getVideoTracks()[0].getSettings();
-  const kbps = Math.min(60000, Math.max(12000, Math.round(((cfg.width || 1920) * (cfg.height || 1080) * Math.max(cfg.frameRate || 60, 30) * 0.25) / 1000)));
+  const kbps = Math.min(noViewer ? 30000 : 60000, Math.max(noViewer ? 4000 : 12000, Math.round(((cfg.width || 1920) * (cfg.height || 1080) * Math.max(cfg.frameRate || 60, 30) * (noViewer ? 0.12 : 0.25)) / 1000)));
   const rec = new MediaRecorder(h.stream, { mimeType: mime, videoBitsPerSecond: kbps * 1000, audioBitsPerSecond: 192000 });
-  const atual = { rec, bytes: 0, pedido: false, erro: '' };
+  const atual = { rec, bytes: 0, pedido: false, erro: '', t: Date.now() };
   let fila = Promise.resolve();
   rec.ondataavailable = (e) => {
     if (!e.data.size) return;
@@ -1251,23 +1259,32 @@ async function abrirParteGravacao(h) {
         if (atual.bytes) {
           gravacoesPendentes++;
           try {
-            if (host) status($('host-status'), 'Finalizando o arquivo da gravação…', 'ok');
+            avisarGravacao(h, 'Finalizando o arquivo da gravação…', 'ok');
             const final = await tornarBuscavel(original.arquivo, nome, ext, mime);
             if (final) original.limpar();
             const { arquivo, limpar } = final || original;
             baixarGravacao(arquivo, nome, limpar);
           } finally { gravacoesPendentes--; }
-          if (host) status($('host-status'), 'Gravação salva: ' + nome, 'ok');
+          avisarGravacao(h, 'Gravação salva: ' + nome, 'ok');
+          // the recorder stopped by itself with data saved (stream swapped, host ended...): the viewer continues on the next stream
+          if (!atual.pedido && h.gravacao === g && g.atual === atual) {
+            g.atual = null;
+            if (h.modo !== 'viewer') pararGravacao(h);
+            else if (h.stream && h.stream.active) {
+              if (Date.now() - atual.t > 2000) await abrirParteGravacao(h);
+              else falharGravacao(h, atual.erro || 'a gravação parou sozinha');
+            }
+          }
         } else {
           const { limpar } = original;
           limpar(); // never offers an empty file
-          if (!atual.pedido && host === h && h.gravacao === g) {
+          if (!atual.pedido && h.gravacao === g) {
             g.parte--;
             if (g.i + 1 < g.formatos.length) { g.i++; await abrirParteGravacao(h); }
             else falharGravacao(h, atual.erro || 'o navegador parou sem gravar nada');
           }
         }
-      } catch { if (host) avisarTemporario('Não foi possível salvar a gravação.'); }
+      } catch { avisarGravacao(h, 'Não foi possível salvar a gravação.', 'erro'); }
       resolve();
     };
   });
@@ -1288,16 +1305,15 @@ function fecharParteGravacao(g) {
 function falharGravacao(h, motivo) {
   pararGravacao(h);
   const msg = 'A gravação falhou (' + motivo + ').';
-  if (h.modo === 'gravacao') status($('host-status'), msg, 'erro'); else avisarTemporario(msg);
+  if (h.modo === 'gravacao' || h.modo === 'viewer') avisarGravacao(h, msg, 'erro'); else avisarTemporario(msg);
 }
 
-async function iniciarGravacao() {
-  const h = host;
+async function iniciarGravacao(h = host) {
   const formatos = formatosGravacao();
-  if (!h || h.gravacao || !formatos.length) return;
+  if (!h || h.gravacao || !formatos.length || !h.stream) return;
   const g = h.gravacao = { formatos, i: 0, parte: 0, atual: null, t0: Date.now(), timer: setInterval(atualizarBotaoGravar, 1000) };
   try {
-    if (h.modo !== 'gravacao') { // during a broadcast, switch the capture to native size before the encoder starts (a size change mid-file breaks MP4)
+    if (h === host && h.modo !== 'gravacao') { // during a broadcast, switch the capture to native size before the encoder starts (a size change mid-file breaks MP4)
       await aplicarCaptura(true);
       atualizarQualidade();
       await new Promise((r) => setTimeout(r, 400));
@@ -1325,6 +1341,16 @@ function atualizarBotaoGravar() {
   }
   const ok = formatosGravacao().length > 0;
   b.disabled = !host || !ok;
+  b.classList.toggle('gravando', !!g);
+  trocarIcone(b, g ? 'i-stop' : 'i-rec');
+  b.querySelector('span').textContent = !ok ? 'Gravação indisponível' : g ? `Gravando ${formatarTempo(Math.floor((Date.now() - g.t0) / 1000))} · parar` : 'Gravar';
+  atualizarBotaoGravarViewer();
+}
+
+function atualizarBotaoGravarViewer() {
+  const b = $('btn-gravar-viewer'), g = viewer && viewer.gravacao;
+  const ok = formatosGravacao().length > 0;
+  b.disabled = !ok || !viewer || (!g && !viewer.stream);
   b.classList.toggle('gravando', !!g);
   trocarIcone(b, g ? 'i-stop' : 'i-rec');
   b.querySelector('span').textContent = !ok ? 'Gravação indisponível' : g ? `Gravando ${formatarTempo(Math.floor((Date.now() - g.t0) / 1000))} · parar` : 'Gravar';
@@ -1424,9 +1450,10 @@ function assistir(codigo) {
     overlay('erro', 'Este navegador não suporta transmissão ao vivo (WebRTC). Use Chrome, Edge ou Firefox atualizados.');
     return;
   }
-  const v = { codigo, peer: null, conn: null, call: null, ok: false, jaConectou: false, fim: false, aguardando: false, tentativas: 0, bytes: -1, parado: 0, vigia: null, stream: null, fila: [], filhos: new Map(),
+  const v = { modo: 'viewer', gravacao: null, codigo, peer: null, conn: null, call: null, ok: false, jaConectou: false, fim: false, aguardando: false, tentativas: 0, bytes: -1, parado: 0, vigia: null, stream: null, fila: [], filhos: new Map(),
     filhosCo: new Map(), cos: new Map(), coPermitido: false, coEstado: 'livre', coLocal: null, coChamada: null, coAviso: '' };
   viewer = v;
+  atualizarBotaoGravarViewer();
   atualizarCoUi(v);
   abrirConexao(v);
   v.vigia = setInterval(() => vigiar(v), 2000);
@@ -1435,6 +1462,7 @@ function assistir(codigo) {
 function encerrarViewer(v, msg, fatal) {
   if (viewer !== v) return;
   v.fim = true; v.fatal = !!fatal;
+  if (v.gravacao) pararGravacao(v); // the broadcast ended: saves what was recorded
   v.coPermitido = false; resetCo(v);
   status($('viewer-status'), 'Desconectado', 'erro');
   overlay('erro', msg);
@@ -1453,6 +1481,7 @@ function reconectar(v, motivo) {
   v.tentativas++;
   v.aguardando = true;
   v.stream = null; v.fila = []; v.filhos.clear();
+  atualizarBotaoGravarViewer();
   v.coPermitido = false; resetCo(v); // a sala nos diz de novo se a transmissão conjunta está liberada
   status($('viewer-status'), espera ? 'Aguardando o transmissor voltar…' : `Reconectando… (${v.tentativas}/6)`, 'erro');
   overlay('carregando', espera ? 'A transmissão foi interrompida. Aguardando o transmissor voltar…' : `${motivo} Reconectando… (${v.tentativas}/6)`);
@@ -1513,6 +1542,8 @@ function abrirConexao(v) {
       if (!atual()) return;
       v.ok = true; v.jaConectou = true; v.tentativas = 0; v.desde = 0; v.parado = 0; v.bytes = -1;
       v.stream = stream;
+      if (v.gravacao && !v.gravacao.atual) abrirParteGravacao(v).catch(() => falharGravacao(v, 'não foi possível retomar a gravação')); // new stream after a reconnection
+      atualizarBotaoGravarViewer();
       repassarFila(v);
       video.srcObject = stream;
       video.muted = false;
@@ -1783,12 +1814,14 @@ function reduzirAtraso(call) {
 
 function sairViewer() {
   if (!viewer) return;
+  if (viewer.gravacao) pararGravacao(viewer); // flush the recording before the stream goes away
   viewer.fim = true;
   clearInterval(viewer.vigia);
   if (viewer.coEstado !== 'livre') try { viewer.conn && viewer.conn.open && viewer.conn.send({ tipo: 'co-parou' }); } catch {}
   viewer.coPermitido = false; resetCo(viewer);
   try { viewer.peer && viewer.peer.destroy(); } catch {}
   viewer = null;
+  atualizarBotaoGravarViewer();
   $('remoto').srcObject = null;
   history.replaceState(null, '', location.pathname);
   mostrar('tela-inicio');
@@ -1804,6 +1837,7 @@ mostrarRetomar();
 $('btn-parar').onclick = pararHost;
 $('btn-trocar').onclick = trocarFonte;
 $('btn-gravar').onclick = () => { if (host) host.gravacao ? pararGravacao(host) : iniciarGravacao(); };
+$('btn-gravar-viewer').onclick = () => { if (viewer) viewer.gravacao ? pararGravacao(viewer) : iniciarGravacao(viewer); };
 function atualizarBotaoRepasse() {
   const b = $('btn-repasse'), lig = escolha.repasse !== false;
   b.querySelector('span').textContent = lig ? 'Repasse entre espectadores: ligado' : 'Repasse entre espectadores: desligado';
