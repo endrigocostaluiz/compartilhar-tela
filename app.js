@@ -463,7 +463,7 @@ async function iniciarHost(modo = 'transmissao') {
 
   // O stream enviado aos espectadores é estável: só as faixas dentro dele são trocadas.
   const stream = new MediaStream([vt]);
-  host = { stream, viewers: new Map(), peer: null, codigo: '', contador: 0, timer: null, ctx: null, audioReal: false, audioLigado: true, nivel: 0, ruim: 0, bom: 0, monitor: null, sinal: null, repasse: escolha.repasse !== false, capChave: '', coPermitido: false, cos: new Map(), coOrdem: 0, modo };
+  host = { stream, viewers: new Map(), peer: null, codigo: '', contador: 0, timer: null, ctx: null, audioReal: false, audioLigado: true, nivel: 0, ruim: 0, bom: 0, travRuim: 0, travBom: 0, travando: false, monitor: null, sinal: null, repasse: escolha.repasse !== false, capChave: '', coPermitido: false, cos: new Map(), coOrdem: 0, modo };
   if (!gravar) {
     host.monitor = setInterval(monitorarRede, 2000);
     host.batida = setInterval(() => { if (host && host.codigo) guardarSala(host.codigo); }, 60000);
@@ -816,6 +816,7 @@ function aceitarEspectador(h, conn) {
       else if (m.tipo === 'co-pedir') pedirCo(h, v);
       else if (m.tipo === 'co-cancelar') { v.coPedido = false; renderCo(); }
       else if (m.tipo === 'co-parou') encerrarCo(h, h.cos.get(v.conn.peer));
+      else if (m.tipo === 'travando') v.travando = !!m.on;
     });
 
     // até MAX_DIRETOS o host envia direto; acima disso, outro espectador repassa (poupa o PC de quem joga)
@@ -899,15 +900,29 @@ function mostrarRede(estado) {
     : n === 0 ? 'Rede estável' : `Rede instável · qualidade reduzida (${n}/${NIVEIS.length - 1})`;
 }
 
+// Detects a struggling broadcast (weak network, CPU-limited encoder or a viewer reporting frozen video) with some hysteresis.
+// The notice only appears while the automatic adjustment is off: when it is on, quality is already reduced by itself.
+function avaliarTravamento(h, ruimRede) {
+  const relatado = [...h.viewers.values()].some((v) => v.travando);
+  if (ruimRede || relatado) { h.travBom = 0; h.travRuim++; } else { h.travRuim = 0; h.travBom++; }
+  if (h.travRuim >= 2) h.travando = true; // ~4 s in a row
+  else if (h.travBom >= 3) h.travando = false; // ~6 s recovered
+  mostrarAvisoTravando();
+}
+
+function mostrarAvisoTravando() {
+  const sugerir = !!host && host.travando && escolha.auto === false;
+  const aviso = $('aviso-travando');
+  if (aviso) aviso.hidden = !sugerir;
+  $('btn-auto').classList.toggle('chamando', sugerir);
+}
+
 async function monitorarRede() {
   const h = host;
   if (!h) return;
-  if (escolha.auto === false) { // no automatic reduction: the chosen resolution and fps are sent as is
-    if (h.nivel) { h.nivel = 0; atualizarQualidade(); }
-    mostrarRede();
-    return;
-  }
-  if (h.cos.size) medirTelasCo(h);
+  const auto = escolha.auto !== false;
+  if (!auto && h.nivel) { h.nivel = 0; atualizarQualidade(); } // no automatic reduction: the chosen resolution and fps are sent as is
+  if (auto && h.cos.size) medirTelasCo(h);
   const principais = [...h.viewers.values()].filter((v) => v.call);
   const extras = [...h.viewers.values()].flatMap((v) => [...v.coCalls.values()]);
   // nas chamadas extras vale perda, atraso e CPU; a banda estimada delas é pequena de propósito e não conta
@@ -916,7 +931,8 @@ async function monitorarRede() {
     ...extras.map((c) => medirEspectador(c).then((m) => m && { ...m, disp: 0 })),
   ]);
   const medidas = brutas.filter(Boolean);
-  if (host !== h || !medidas.length) { mostrarRede(); return; }
+  if (host !== h) return;
+  if (!medidas.length) { avaliarTravamento(h, false); mostrarRede(); return; }
 
   const perda = Math.max(...medidas.map((m) => m.perda));
   const rtt = Math.max(...medidas.map((m) => m.rtt));
@@ -927,6 +943,9 @@ async function monitorarRede() {
 
   const ruim = perda > 0.05 || rtt > 0.8 || (disp > 0 && disp < alvo * 0.7) || cpuLimitada;
   const bom = perda < 0.015 && rtt < 0.4 && (!disp || disp > alvo * 1.3) && !cpuLimitada;
+
+  avaliarTravamento(h, ruim);
+  if (!auto) { mostrarRede(); return; }
 
   if (ruim) {
     h.bom = 0; h.ruim++;
@@ -1078,7 +1097,9 @@ function iniciarVU() {
   const ctx = garantirCtx(h);
   const src = ctx.createMediaStreamSource(new MediaStream([h.stream.getAudioTracks()[0]]));
   const an = ctx.createAnalyser(); an.fftSize = 2048; // janela de ~43 ms: não perde os picos entre uma leitura e outra
-  src.connect(an); // não conecta ao destino: nada toca nas caixas de som
+  // A muted (gain 0) path to the destination keeps the browser pulling samples through the analyser; nothing is audible.
+  const mudo = ctx.createGain(); mudo.gain.value = 0;
+  src.connect(an); an.connect(mudo); mudo.connect(ctx.destination);
   vuNodes = { src, an };
   h.silencioDesde = Date.now();
   const buf = new Float32Array(an.fftSize);
@@ -1086,6 +1107,7 @@ function iniciarVU() {
   vuTimer = setInterval(() => {
     if (host !== h) return clearInterval(vuTimer);
     if (document.hidden) return;
+    if (ctx.state !== 'running') { ctx.resume().catch(() => {}); return; } // a suspended context reads as silence
     an.getFloatTimeDomainData(buf);
     let pico = 0;
     for (let i = 0; i < buf.length; i++) pico = Math.max(pico, Math.abs(buf[i]));
@@ -1382,6 +1404,7 @@ function pararHost() {
   if (h.ctx) h.ctx.close().catch(() => {});
   $('preview').srcObject = null;
   if ($('aviso-janela')) $('aviso-janela').hidden = true;
+  mostrarAvisoTravando();
   document.body.classList.remove('modo-gravacao');
   mostrar('tela-inicio');
   mostrarRetomar();
@@ -1487,6 +1510,7 @@ function reconectar(v, motivo) {
   overlay('carregando', espera ? 'A transmissão foi interrompida. Aguardando o transmissor voltar…' : `${motivo} Reconectando… (${v.tentativas}/6)`);
   const velho = v.peer;
   v.peer = null; v.call = null; v.conn = null; v.ok = false; v.bytes = -1; v.parado = 0;
+  v.congelado = undefined; v.travRuim = 0; v.travBom = 0; v.travando = false; // the new host-side record starts clean
   try { velho && velho.destroy(); } catch {}
   setTimeout(() => {
     v.aguardando = false;
@@ -1793,12 +1817,34 @@ async function vigiar(v) {
   if (viewer !== v || v.fim || v.aguardando || !v.ok || !v.call || !v.call.peerConnection) return;
   try {
     const st = await v.call.peerConnection.getStats();
-    let total = 0;
-    st.forEach((r) => { if (r.type === 'inbound-rtp') total += r.bytesReceived || 0; });
+    let total = 0, video = null;
+    st.forEach((r) => {
+      if (r.type !== 'inbound-rtp') return;
+      total += r.bytesReceived || 0;
+      if (r.kind === 'video') video = r;
+    });
     if (total === v.bytes) v.parado++; else v.parado = 0;
     v.bytes = total;
-    if (v.parado >= 5) { v.parado = 0; reconectar(v, 'A imagem parou de chegar.'); }
+    if (v.parado >= 5) { v.parado = 0; reconectar(v, 'A imagem parou de chegar.'); return; }
+    if (video) relatarTravamento(v, video);
   } catch {}
+}
+
+// Tells the host when the video freezes or loses many packets, so it can suggest the automatic adjustment.
+// freezeCount/totalFreezesDuration only exist in Chromium-based browsers; elsewhere only packet loss counts.
+function relatarTravamento(v, r) {
+  const congelado = (r.totalFreezesDuration || 0) - (v.congelado || 0);
+  const recebidos = (r.packetsReceived || 0) - (v.pacotes || 0);
+  const perdidos = (r.packetsLost || 0) - (v.perdidos || 0);
+  const primeira = v.congelado === undefined;
+  v.congelado = r.totalFreezesDuration || 0; v.pacotes = r.packetsReceived || 0; v.perdidos = r.packetsLost || 0;
+  if (primeira) return;
+  const ruim = congelado >= 0.5 || (recebidos > 20 && perdidos / (recebidos + perdidos) > 0.08);
+  if (ruim) { v.travBom = 0; v.travRuim = (v.travRuim || 0) + 1; } else { v.travRuim = 0; v.travBom = (v.travBom || 0) + 1; }
+  const novo = v.travRuim >= 2 ? true : v.travBom >= 3 ? false : !!v.travando;
+  if (novo === !!v.travando) return;
+  v.travando = novo;
+  try { v.conn && v.conn.open && v.conn.send({ tipo: 'travando', on: novo }); } catch {}
 }
 
 function reduzirAtraso(call) {
@@ -1858,7 +1904,7 @@ function atualizarBotaoAuto() {
 $('btn-auto').onclick = () => {
   escolha.auto = escolha.auto === false;
   if (host) { host.nivel = 0; host.ruim = 0; host.bom = 0; atualizarQualidade(); } // reapplies limits for the new mode
-  salvarEscolha(); atualizarBotaoAuto(); mostrarRede();
+  salvarEscolha(); atualizarBotaoAuto(); mostrarRede(); mostrarAvisoTravando();
 };
 atualizarBotaoAuto();
 $('live-res').onclick = (e) => {

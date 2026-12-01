@@ -417,6 +417,13 @@
                       Se for jogar e a imagem congelar ou ficar preta ao focar no jogo, use o botão <b>Trocar tela / janela</b> abaixo e escolha <b>"Tela Inteira"</b>.
                     </p>
                   </div>
+                  <div class="aviso-travando" id="aviso-travando" role="status" hidden>
+                    <svg class="ic"><use href="#i-alert"/></svg>
+                    <div>
+                      <strong>A transmissão está pesada e travando</strong>
+                      <p>Ative o <b>Ajuste automático</b> logo abaixo: ele reduz a qualidade sozinho e alivia a internet e o processador.</p>
+                    </div>
+                  </div>
                 </div>
                 <div class="audio-info" id="audio-info">
                   <span class="rot"><svg class="ic"><use href="#i-volume"/></svg>Áudio enviado</span>
@@ -490,7 +497,7 @@
                       <span>Ajuste automático: desligado</span>
                       <span class="btn-dica" tabindex="0" role="button" aria-label="Ajuda sobre Ajuste automático">
                         <span class="btn-dica-ico">?</span>
-                        <span class="btn-dica-balao"><b>Ajuste automático:</b> reduz a qualidade sozinho quando a internet oscilar para não travar a live, e volta ao máximo quando a rede estabilizar.</span>
+                        <span class="btn-dica-balao"><b>Ajuste automático:</b> reduz a qualidade sozinho quando a internet oscilar ou quando o processador (CPU) estiver pesado, para não travar a live, e volta ao máximo quando tudo estabilizar.</span>
                       </span>
                     </button>
                     <button id="btn-audio-host" class="btn" type="button">
